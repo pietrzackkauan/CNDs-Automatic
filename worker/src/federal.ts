@@ -39,7 +39,7 @@ export async function processarFederal(cnpj: string, perfilCert?: string): Promi
     let apiStatusEmissao: string | null = null;
     let apiMensagemTexto: string | null = null;
 
-    // Helper para buscar certidão válida emitida nos últimos 180 dias
+    // Helper para buscar certidão válida emitida nos últimos 180 dias (na tabela ou direto no Storage caso o banco tenha sido limpo)
     async function obterCertidaoValidaDoAcervo() {
       const centoEOitentaDiasAtras = new Date();
       centoEOitentaDiasAtras.setDate(centoEOitentaDiasAtras.getDate() - 180);
@@ -56,7 +56,38 @@ export async function processarFederal(cnpj: string, perfilCert?: string): Promi
         .limit(1)
         .maybeSingle();
 
-      return prev;
+      if (prev && prev.pdf_url) return prev;
+
+      try {
+        const { data: files } = await supabase.storage
+          .from("certidoes")
+          .list("", { search: `cnd_federal_${cleanCnpj}_`, limit: 10 });
+
+        if (files && files.length > 0) {
+          const sorted = files.sort((a, b) => b.name.localeCompare(a.name));
+          const latestFile = sorted[0];
+          const tsMatch = latestFile.name.match(/_(\d+)\.pdf$/);
+          const fileTs = tsMatch ? parseInt(tsMatch[1], 10) : Date.now();
+          if (fileTs >= centoEOitentaDiasAtras.getTime()) {
+            const { data: pubData } = supabase.storage.from("certidoes").getPublicUrl(latestFile.name);
+            let resultadoClassificado = "NEGATIVA";
+            try {
+              const resp = await fetch(pubData.publicUrl);
+              if (resp.ok) {
+                const buf = Buffer.from(await resp.arrayBuffer());
+                const analise = await analisarCertidaoBuffer(buf, "FEDERAL");
+                if (analise?.resultado) resultadoClassificado = analise.resultado;
+              }
+            } catch {}
+            return {
+              resultado: resultadoClassificado,
+              pdf_url: pubData.publicUrl
+            };
+          }
+        }
+      } catch {}
+
+      return null;
     }
 
     // Monitora respostas JSON da API oficial da Receita Federal
