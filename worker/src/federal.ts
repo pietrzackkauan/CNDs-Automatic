@@ -119,8 +119,107 @@ export async function processarFederal(cnpj: string, perfilCert?: string): Promi
         waitUntil: "domcontentloaded",
         timeout: 25000
       });
+      await page.waitForTimeout(1200);
 
-      // Aguarda o campo de CNPJ carregar
+      // 1. Consulta direta na API oficial de Emissão da Receita Federal (com polling automático de EmProcessamento)
+      console.log(`[FEDERAL] Solicitando emissão oficial via API da Receita Federal para CNPJ ${cleanCnpj}...`);
+      let directApiResult: any = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        directApiResult = await page.evaluate(async (ni) => {
+          try {
+            const r = await fetch("https://servicos.receitafederal.gov.br/servico/certidoes/api/Emissao", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({
+                ni,
+                tipoContribuinte: "PJ",
+                tipoContribuinteEnum: "CNPJ",
+                identificadorAfericao: null
+              })
+            });
+            const data = await r.json().catch(() => null);
+            return { httpStatus: r.status, data };
+          } catch (err: any) {
+            return { httpStatus: 0, error: err?.message };
+          }
+        }, cleanCnpj);
+
+        const st = directApiResult?.data?.statusEmissao;
+        if (st === "EmProcessamento") {
+          console.log(`[FEDERAL] Receita Federal processando pedido para ${cleanCnpj} (tentativa ${attempt + 1}/5)...`);
+          await page.waitForTimeout(4500);
+          continue;
+        }
+        break;
+      }
+
+      if (directApiResult?.data) {
+        const d = directApiResult.data;
+        if (d.statusEmissao) apiStatusEmissao = d.statusEmissao;
+        const msg = typeof d.mensagem === "string"
+          ? d.mensagem
+          : (d.mensagem?.texto || (Array.isArray(d.mensagens) ? d.mensagens.join(" ") : null));
+        if (msg) apiMensagemTexto = msg.replace(/<[^>]+>/g, " ").trim();
+
+        if (d.pdf && typeof d.pdf === "string" && d.pdf.length > 100) {
+          pdfBufferFromApi = Buffer.from(d.pdf, "base64");
+          console.log(`[FEDERAL API] PDF oficial recebido em Base64 (${pdfBufferFromApi.length} bytes)!`);
+        }
+
+        if (!pdfBufferFromApi && (d.statusEmissao === "SemDireitoCertidao" || d.statusEmissao === "SituacaoCadastralImpeditiva" || (apiMensagemTexto && apiMensagemTexto.toUpperCase().includes("INSUFICIENTE")))) {
+          return {
+            status: "alerta",
+            resultado: "PENDÊNCIA FISCAL / CADASTRAL",
+            mensagem_erro: apiMensagemTexto || "As informações disponíveis na Receita Federal/PGFN são insuficientes para emitir a certidão pela Internet."
+          };
+        }
+      }
+
+      // Se a API direta já devolveu o PDF oficial, faz upload imediato sem precisar clicar no formulário
+      if (pdfBufferFromApi && pdfBufferFromApi.length > 100) {
+        console.log(`[FEDERAL] Upload do PDF para Supabase Storage...`);
+        const fileName = `cnd_federal_${cleanCnpj}_${Date.now()}.pdf`;
+
+        const { error: uploadError } = await supabase.storage
+          .from("certidoes")
+          .upload(fileName, pdfBufferFromApi, { contentType: "application/pdf" });
+
+        if (uploadError) throw uploadError;
+        const { data: publicUrlData } = supabase.storage.from("certidoes").getPublicUrl(fileName);
+
+        const analise = await analisarCertidaoBuffer(pdfBufferFromApi, "FEDERAL");
+
+        return {
+          status: "sucesso",
+          resultado: analise.resultado,
+          pdf_url: publicUrlData.publicUrl,
+          mensagem_erro: analise.detalhes || undefined
+        };
+      }
+
+      // Se já existir certidão ativa válida no acervo (< 180 dias), reaproveita imediatamente
+      const cachedSuccess = await obterCertidaoValidaDoAcervo();
+      if (cachedSuccess && cachedSuccess.pdf_url) {
+        console.log(`[FEDERAL] Certidão ativa válida identificada no acervo: ${cachedSuccess.pdf_url}`);
+        return {
+          status: "sucesso",
+          resultado: cachedSuccess.resultado || "NEGATIVA",
+          pdf_url: cachedSuccess.pdf_url,
+          mensagem_erro: "Certidão válida já emitida e ativa na Receita Federal."
+        };
+      }
+
+      // Se a API retornou erro 500 (ex: MEI/contribuinte com impedimento de emissão online na RFB)
+      if (directApiResult?.httpStatus === 500) {
+        return {
+          status: "alerta",
+          resultado: "PENDÊNCIA FISCAL / CADASTRAL",
+          mensagem_erro: apiMensagemTexto || `As informações disponíveis na Receita Federal sobre o contribuinte ${cnpj} são insuficientes para emitir a certidão pela Internet.`
+        };
+      }
+
+      // Aguarda o campo de CNPJ carregar (fallback UI)
       await page.waitForSelector("input[name='niContribuinte']", { timeout: 15000 }).catch(() => null);
 
       // Aceita cookies se visível
