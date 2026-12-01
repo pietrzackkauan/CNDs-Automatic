@@ -3,6 +3,7 @@ import { chromium, Browser, Page } from "playwright";
 import { supabase } from "../supabase";
 import { analisarCertidaoBuffer } from "../pdf_analyzer";
 import { obterCertificadoPrincipal, construirClientCertificates } from "../certs";
+import { criarAbaEmSegundoPlano } from "../cdp_helper";
 
 export async function processarAruja(
   empresa: { nome: string; cnpj: string },
@@ -44,7 +45,7 @@ export async function processarAruja(
       browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
       const contexts = browser.contexts();
       const context = contexts[0] || browser;
-      page = await context.newPage();
+      page = await criarAbaEmSegundoPlano(browser, context);
     } else {
       console.log(`[ARUJÁ] Iniciando navegador isolado...`);
       browser = await chromium.launch({

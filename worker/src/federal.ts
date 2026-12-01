@@ -2,6 +2,7 @@ import { chromium } from "playwright";
 import { supabase } from "./supabase";
 import { analisarCertidaoBuffer } from "./pdf_analyzer";
 import { obterCertificadoPrincipal } from "./certs";
+import { criarAbaEmSegundoPlano } from "./cdp_helper";
 import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
@@ -33,7 +34,7 @@ export async function processarFederal(cnpj: string, perfilCert?: string): Promi
     const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
     const contexts = browser.contexts();
     const context = contexts[0] || browser;
-    const page = await context.newPage();
+    const page = await criarAbaEmSegundoPlano(browser, context);
 
     let pdfBufferFromApi: Buffer | null = null;
     let apiStatusEmissao: string | null = null;
@@ -130,10 +131,9 @@ export async function processarFederal(cnpj: string, perfilCert?: string): Promi
         await page.waitForTimeout(300);
       }
 
-      // Preenche CNPJ
+      // Preenche CNPJ sem roubar foco da janela
       const input = page.locator("input[name='niContribuinte']");
-      await input.click();
-      await input.pressSequentially(cleanCnpj, { delay: 30 });
+      await input.fill(cleanCnpj);
       await page.waitForTimeout(600);
 
       // Prepara listener de download caso o navegador acione download direto de arquivo

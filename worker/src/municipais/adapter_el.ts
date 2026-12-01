@@ -2,6 +2,7 @@ import { chromium } from "playwright";
 import { supabase } from "../supabase";
 import { GoogleGenAI } from "@google/genai";
 import { analisarCertidaoBuffer } from "../pdf_analyzer";
+import { criarAbaEmSegundoPlano } from "../cdp_helper";
 import fs from "fs";
 
 export async function processarEL(
@@ -25,7 +26,7 @@ export async function processarEL(
       browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
       const contexts = browser.contexts();
       const context = contexts[0] || browser;
-      page = await context.newPage();
+      page = await criarAbaEmSegundoPlano(browser, context);
     } else {
       browser = await chromium.launch({
         headless: true,
