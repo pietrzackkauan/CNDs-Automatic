@@ -131,9 +131,10 @@ export async function processarFederal(cnpj: string, perfilCert?: string): Promi
         await page.waitForTimeout(300);
       }
 
-      // Preenche CNPJ sem roubar foco da janela
+      // Preenche CNPJ com máscara sem roubar foco da janela
       const input = page.locator("input[name='niContribuinte']");
-      await input.fill(cleanCnpj);
+      await input.focus();
+      await input.pressSequentially(cleanCnpj, { delay: 25 });
       await page.waitForTimeout(600);
 
       // Prepara listener de download caso o navegador acione download direto de arquivo
